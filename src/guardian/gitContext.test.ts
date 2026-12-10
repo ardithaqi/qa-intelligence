@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { branchName, collectChanges, collectPatches } from "./gitContext";
+import { branchName, calledButUndefined, collectChanges, collectDefinitions, collectPatches, extractDefinition } from "./gitContext";
 
 function repo(fn: (root: string, git: (...args: string[]) => string) => void) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "guardian-git-"));
@@ -118,5 +118,35 @@ describe("branchName", () => {
         assert.equal(branchName("76138e9e3a87840b59b17680c9e9a33d0be47e4c"), undefined);
         assert.equal(branchName("HEAD~1"), undefined);
         assert.equal(branchName(undefined), undefined);
+    });
+});
+
+describe("collectDefinitions", () => {
+    it("finds the code a call in the diff moved into, at head, from a subfolder", () => {
+        repo((root, git) => {
+            write(root, "src/route.ts", "export function handle(roleId?: number) {\n  if (roleId !== undefined) refuse(roleId);\n}\n");
+            write(root, "playwright/x.spec.ts", "test");
+            git("add", ".");
+            git("commit", "-qm", "base");
+            write(root, "src/route.ts", "export function handle(roleId?: number) {\n  refuseRoleChange(roleId);\n}\n");
+            write(root, "src/roleChange.ts", "// Refuses a role change.\nexport function refuseRoleChange(\n  roleId: unknown,\n  rule: { strict: boolean } = { strict: true }\n): void {\n  if (roleId === undefined) return;\n}\n\nexport const other = 1;\n");
+            git("add", ".");
+            git("commit", "-qm", "move the guard");
+
+            const patches = collectPatches("HEAD~1", ["src/route.ts"], "HEAD", root);
+            const names = calledButUndefined(patches);
+            assert.deepEqual(names, ["refuseRoleChange"], "handle is defined in the diff; refuseRoleChange is not");
+
+            const defs = collectDefinitions(names, "HEAD", path.join(root, "playwright"));
+            const body = defs["refuseRoleChange (src/roleChange.ts)"];
+            assert.match(body, /^\/\/ Refuses a role change\./);
+            assert.match(body, /if \(roleId === undefined\) return;\n\}$/);
+            assert.doesNotMatch(body, /other/);
+            assert.deepEqual(collectDefinitions(["notDefinedAnywhere"], "HEAD", root), {});
+        });
+    });
+
+    it("ends a one-line arrow at its semicolon", () => {
+        assert.equal(extractDefinition("const a = 1;\nexport const roundCents = (n: number) => Math.floor(n);\nconst b = 2;", 2), "export const roundCents = (n: number) => Math.floor(n);");
     });
 });

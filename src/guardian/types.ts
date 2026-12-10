@@ -33,7 +33,7 @@ export interface Attribution {
     kind: "test_file" | "error_output" | "naming" | "ai";
     commit?: string;
     commitSubject?: string;
-    /** 0–100. Heuristic; never treated as proof. */
+    /** 0–100. Heuristic; never treated as proof. A "naming" match is a weak hint, never a likely cause. */
     confidence: number;
     evidence: string;
 }
@@ -43,12 +43,36 @@ export interface Classification {
     /** 0–100 */
     confidence: number;
     reasons: string[];
+    /**
+     * Set on a new failure that no changed code is grounded to while its test code did not
+     * change (or the AI read it as test data or environment): something outside git, such as
+     * test accounts, secrets or environment data, may be behind it. Never blocks on its own.
+     */
+    possibleEnvironment?: boolean;
+}
+
+/** What the failing test runs: its spec and the helpers it imports, and which of them this PR changed. */
+export interface TestCode {
+    /** Spec first, then helpers; paths relative to where the guardian runs. */
+    files: string[];
+    /** Those of `files` that this PR changed. */
+    changed: string[];
 }
 
 /** Root cause from the AI reading the failing tests together with the PR diff. */
 export interface AiCause {
     /** Changed file the AI blames, or null when it can't tell from the diff. */
     path: string | null;
+    /**
+     * What the AI thinks broke: app code, the test's own code, test data or the environment
+     * (accounts, secrets, seeded data), or unknown. Missing on answers from older prompts.
+     */
+    kind?: "code" | "test" | "environment" | "unknown";
+    /**
+     * Functions the AI's claim named whose definition it was never shown. When set, the
+     * claim was dropped: summary is replaced and path/confidence cleared.
+     */
+    ungrounded?: string[];
     /** What changed and why it breaks the test, one or two sentences. */
     summary: string;
     /** Suggested fix, one sentence. */

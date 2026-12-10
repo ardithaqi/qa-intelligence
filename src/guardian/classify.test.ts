@@ -18,9 +18,9 @@ const base = (over: Partial<Failure> = {}): Failure => ({
 
 const sourceAttr: Attribution = {
     path: "src/auth/session.ts",
-    kind: "naming",
+    kind: "error_output",
     confidence: 55,
-    evidence: 'Changed file shares "session" with the failing test.',
+    evidence: "The changed file path appears in the error output.",
 };
 
 describe("classifyFailure", () => {
@@ -74,6 +74,15 @@ describe("classifyFailure", () => {
         assert.ok(withChange.confidence > without.confidence);
         assert.ok(withChange.confidence >= 70, "attributed, retried regression should be blocking-grade");
         assert.ok(without.confidence < 70, "unattributed regression alone should not be blocking-grade");
+    });
+
+    it("a file-name match is a hint only: no confidence, never a likely related change", () => {
+        const naming: Attribution = { ...sourceAttr, kind: "naming", evidence: 'Name match only: changed file shares "session" with the failing test.' };
+        const without = classifyFailure({ failure: base(), lifecycle: "new" });
+        const named = classifyFailure({ failure: base(), lifecycle: "new", attribution: naming });
+        assert.equal(named.confidence, without.confidence);
+        assert.ok(!named.reasons.some((r) => r.startsWith("Likely related change")));
+        assert.ok(named.reasons.some((r) => r.includes("file name only")));
     });
 
     it("lower confidence when there were no retries", () => {
@@ -150,5 +159,69 @@ describe("classifyFailure with AI root cause", () => {
     it("a plain naming match on the test file does not count", () => {
         const r = classifyFailure({ failure: timeout, lifecycle: "new", attribution: { ...aiOnTest, evidence: "The failing test file itself was changed in this PR." } });
         assert.equal(r.category, "unknown");
+    });
+});
+
+describe("classifyFailure: test code unchanged", () => {
+    const unchanged = { files: ["tests/login.spec.ts", "tests/support/auth.ts"], changed: [] };
+
+    it("a new failure nothing grounded links to is unexplained, possibly environment, never a regression", () => {
+        const r = classifyFailure({ failure: base(), lifecycle: "new", testCode: unchanged });
+        assert.equal(r.category, "unknown");
+        assert.equal(r.possibleEnvironment, true);
+        assert.ok(r.reasons.some((x) => x.includes("the 1 helper file it imports did not change")));
+    });
+
+    it("stays a regression when a changed file is grounded to it", () => {
+        const r = classifyFailure({ failure: base(), lifecycle: "new", attribution: sourceAttr, testCode: unchanged });
+        assert.equal(r.category, "regression");
+        assert.equal(r.possibleEnvironment, undefined);
+    });
+
+    it("a changed helper is not environment; with a dead locator it is a broken test", () => {
+        const helperChanged = { ...unchanged, changed: ["tests/support/auth.ts"] };
+        const assertion = classifyFailure({ failure: base(), lifecycle: "new", testCode: helperChanged });
+        assert.equal(assertion.possibleEnvironment, undefined);
+        const locator = classifyFailure({ failure: base({ failure_type: "selector_not_found" }), lifecycle: "new", testCode: helperChanged });
+        assert.equal(locator.category, "test_issue");
+        assert.match(locator.reasons[0], /tests\/support\/auth\.ts/);
+    });
+
+    it("unknown test code keeps the old rules", () => {
+        assert.equal(classifyFailure({ failure: base(), lifecycle: "new" }).category, "regression");
+    });
+
+    describe("an AI-only link is a guess, never enough to block", () => {
+        const aiAttr: Attribution = { path: "src/admin/Panel.tsx", kind: "ai", confidence: 75, evidence: "AI read the diff: the panel change broke it." };
+
+        it("caps a regression below blocking confidence; error output still lifts it", () => {
+            const ai = classifyFailure({ failure: base(), lifecycle: "new", attribution: aiAttr });
+            assert.equal(ai.category, "regression");
+            assert.equal(ai.confidence, 65);
+            const hard = classifyFailure({ failure: base(), lifecycle: "new", attribution: { ...sourceAttr, confidence: 75 } });
+            assert.ok(hard.confidence >= 70, `error output: ${hard.confidence}`);
+        });
+
+        it("does not turn a timeout or an unknown error into a regression", () => {
+            for (const failure_type of ["timeout", "unknown"] as const) {
+                const r = classifyFailure({ failure: base({ failure_type }), lifecycle: "new", attribution: aiAttr });
+                assert.equal(r.category, "unknown", failure_type);
+                assert.ok(r.reasons.some((x) => x.startsWith("AI guess, not evidence: src/admin/Panel.tsx")), failure_type);
+            }
+        });
+
+        it("does not override unchanged test code: still possibly environment", () => {
+            const r = classifyFailure({
+                failure: base(),
+                lifecycle: "new",
+                attribution: aiAttr,
+                testCode: { files: ["tests/login.spec.ts", "tests/support/users.ts"], changed: [] },
+                aiKind: "code",
+            });
+            assert.equal(r.category, "unknown");
+            assert.equal(r.possibleEnvironment, true);
+            assert.ok(r.reasons.includes("Nothing in the error output links it to changed code."));
+            assert.ok(r.reasons.some((x) => x.startsWith("AI guess, not evidence: src/admin/Panel.tsx (the panel change broke it.)")));
+        });
     });
 });

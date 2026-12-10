@@ -124,16 +124,31 @@ function scoreChange(
 
     let confidence = shared.length > 0 ? 35 + 15 * (shared.length - 1) : 25;
     if (sharedArea) confidence += 10;
-    confidence = Math.min(70, confidence);
+    // Uncapped here so the strongest match still wins; attributeFailure caps what it reports.
 
     const evidence = shared.length > 0
-        ? `Changed file shares ${shared.map((t) => `"${t}"`).join(", ")} with the failing test's path, title or URL${sharedArea ? ` (both ${sharedArea})` : ""}.`
-        : `Changed file and failing test both belong to ${sharedArea}.`;
+        ? `Name match only: changed file shares ${shared.map((t) => `"${t}"`).join(", ")} with the failing test's path, title or URL${sharedArea ? ` (both ${sharedArea})` : ""}.`
+        : `Name match only: changed file and failing test both belong to ${sharedArea}.`;
 
     return withChange(change, "naming", confidence, evidence);
 }
 
 export const MIN_ATTRIBUTION_CONFIDENCE = 35;
+/**
+ * A naming match never claims more than this. Words shared between a test and a file path
+ * ("block", "setting") are a hint for where to look, not evidence: in lindiai-app #8233 they
+ * scored 60% and were shown as the likely cause of a failure that was really test data.
+ */
+export const NAMING_CONFIDENCE_CAP = 45;
+
+/**
+ * Attribution backed by something more than names: the changed path in the error output,
+ * or the AI reading the diff (and passing the grounding check). Only these may be shown as
+ * a "likely cause", group failures by file, or raise a regression's confidence.
+ */
+export function isGrounded(attribution: Attribution | undefined): attribution is Attribution {
+    return attribution?.kind === "error_output" || attribution?.kind === "ai";
+}
 
 /**
  * Most likely changed file for a failure. Heuristic only: E2E stack traces
@@ -155,5 +170,6 @@ export function attributeFailure(
         if (candidate && (!best || candidate.confidence > best.confidence)) best = candidate;
     }
 
-    return best && best.confidence >= MIN_ATTRIBUTION_CONFIDENCE ? best : undefined;
+    if (!best || best.confidence < MIN_ATTRIBUTION_CONFIDENCE) return undefined;
+    return best.kind === "naming" ? { ...best, confidence: Math.min(NAMING_CONFIDENCE_CAP, best.confidence) } : best;
 }

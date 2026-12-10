@@ -9,7 +9,8 @@ import { explainRootCauses, filesForAi, groupsForAi } from "../guardian/aiRootCa
 import { analyzeRelease, type AnalyzeReleaseOptions } from "../guardian/analyzeRelease";
 import { loadGuardianConfig, DEFAULT_CONFIG_FILE } from "../guardian/config";
 import { formatReleaseComment, type CommentOptions } from "../guardian/format";
-import { branchName, collectChanges, collectPatches } from "../guardian/gitContext";
+import { branchName, calledButUndefined, collectChanges, collectDefinitions, collectPatches } from "../guardian/gitContext";
+import { collectTestCode, readFromDisk, testSourcesForAi } from "../guardian/testSources";
 import { readRunSummary } from "../guardian/runSummary";
 import type { ReleaseReport } from "../guardian/types";
 import { computeDiff } from "../lib/computeDiff";
@@ -132,8 +133,11 @@ export async function runAnalyze(
     const { config, warning: configWarning } = loadGuardianConfig(values.config);
     const base = values.base ?? defaultBase(env);
     const changes = collectChanges(base, values.head);
+    // Specs are relative to where the guardian runs (the Playwright folder), like failure.file.
+    const readTest = readFromDisk(process.cwd());
     const options: AnalyzeReleaseOptions = {
         changes,
+        testCode: changes.warning ? undefined : collectTestCode(diff.newFailures ?? [], changes.files, readTest),
         runSummary: readRunSummary(values.current),
         history: fs.existsSync(values.history) ? loadHistory(values.history) : undefined,
         config,
@@ -149,7 +153,11 @@ export async function runAnalyze(
     if (provider && groupsForAi(report).length > 0 && changes.files.length > 0) {
         try {
             const patches = collectPatches(base, filesForAi(report, changes.files), values.head);
-            const { causes, overview, costUsd } = await explainRootCauses(report, changes.files, patches, provider);
+            const context = {
+                testSources: testSourcesForAi(groupsForAi(report).flatMap((g) => g.failures.map((f) => f.failure)), readTest),
+                definitions: collectDefinitions(calledButUndefined(patches), values.head),
+            };
+            const { causes, overview, costUsd } = await explainRootCauses(report, changes.files, patches, provider, context);
             if (Object.keys(causes).length > 0 || overview) {
                 report = analyzeRelease(diff, {
                     ...options,

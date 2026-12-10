@@ -149,8 +149,8 @@ Each failure gets one category, a confidence (0–100) and the evidence behind i
 | `flaky` | Failed, then passed on retry in this run. Confidence goes up when history shows the same test flipping between pass and fail. |
 | `infrastructure` | Network, DNS, browser-launch or gateway errors (`ECONNREFUSED`, `net::ERR_…`, `502 Bad Gateway`, …), or AI said `environment_error`. |
 | `test_issue` | The test code is broken (`strict mode violation`, `SyntaxError`, missing fixture), or only the test file changed and its locator stopped matching. |
-| `regression` | New on this PR, failed every retry, and the error is an assertion, missing element or navigation failure. Confidence goes up with a related code change and AI agreement, and down with no retries or a flaky history. |
-| `unknown` | Not enough evidence, e.g. a plain timeout with no related change. |
+| `regression` | New on this PR, failed every retry, and the error is an assertion, missing element or navigation failure. Confidence goes up with a grounded code change (see below) and AI agreement, and down with no retries or a flaky history. |
+| `unknown` | Not enough evidence, e.g. a plain timeout with no related change. Also a new failure that no changed code is grounded to while the test and the helpers it imports did not change (or the AI reads it as test data or environment): marked **possibly environment**, since a secret, test account or seeded record may have changed outside git. Never blocks on its own. |
 
 Failures already failing on the base branch are labelled **pre-existing**. They show up in the comment but never add risk or block.
 
@@ -159,10 +159,20 @@ Failures already failing on the base branch are labelled **pre-existing**. They 
 The guardian reads `git diff base...HEAD` and the latest commit that touched each changed file. It links a failure to a changed file:
 
 - **in the error output** (80%), or
-- **by shared words and product area** between the test's path, title and URL and the changed path, e.g. `checkout.spec.ts › cart total` and `src/checkout/cartTotal.ts` (35–70%), or
+- **by the AI reading the diff** (capped at 85%, and only when its answer passes the grounding check below), or
 - **the failing test file itself** changed (50%, which suggests a test issue).
 
-E2E stack traces rarely contain app files, so naming overlap is the main signal. Confidence is capped accordingly, and nothing is reported below 35%. Failures pointing at the same changed file form one group. Several independent suites agreeing adds confidence. Otherwise, failures with the same normalized error message are grouped together.
+Only those are **grounded**: only they are shown as the *likely cause*, group failures by file and raise a regression's confidence.
+
+Shared words between the test's path, title and URL and a changed path (`checkout.spec.ts › cart total` and `src/checkout/cartTotal.ts`) are a **name match only**: shown as a place to look, capped at 45%, and never a likely cause or a reason to block. Two unrelated files share words easily ("block", "setting"), and a name match once blocked a release for a failure that was really test data.
+
+The guardian also reads each failing spec and the helpers it imports (relative imports, three levels deep) to see whether this PR changed the test's own code. Failures are otherwise grouped by their normalized error message.
+
+#### AI grounding
+
+The AI step is shown the errors, the failing test and its helpers, the diff, and the current code of every function the diff calls but doesn't define (code moved into a helper otherwise shows up only as its call). It answers with a cause of `code`, `test`, `environment` (test data, accounts, secrets) or `unknown`. Afterwards, any answer that names a function whose definition it was never shown is dropped, along with the run overview; an overview that admits it is guessing is dropped too. An answer below 50% confidence is labelled a guess.
+
+An AI link that nothing in the error output backs up is still a reading of the diff, and a model can be wrong at 85%. So on its own it never blocks: it doesn't override "the test code didn't change" (possibly environment), it doesn't turn a timeout or an unknown error into a regression, and it can't lift a regression above 65% (blocking needs 70%). It is shown as "AI guess, not evidence" in the reasons.
 
 ### 3. Risk score (0–100)
 

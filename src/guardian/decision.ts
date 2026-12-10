@@ -35,6 +35,7 @@ export function decideRelease(input: {
     const fresh = input.failures.filter((f) => f.lifecycle === "new");
     const of = (c: string) => fresh.filter((f) => f.classification.category === c);
     const regressions = of("regression");
+    const outsideGit = fresh.filter((f) => f.classification.possibleEnvironment);
     const primary = input.groups.find((g) => g.category === "regression");
 
     const confident = regressions.filter((f) => f.classification.confidence >= BLOCK_CONFIDENCE);
@@ -51,7 +52,14 @@ export function decideRelease(input: {
 
     const concerns: string[] = [];
     if (regressions.length > 0) concerns.push(`${plural(regressions.length, "possible regression")} with low confidence`);
-    if (of("unknown").length > 0) concerns.push(`${plural(of("unknown").length, "new failure")} that couldn't be classified`);
+    const unexplained = of("unknown").filter((f) => !f.classification.possibleEnvironment).length;
+    if (outsideGit.length > 0) {
+        concerns.push(
+            `${plural(outsideGit.length, "new failure")} with no changed code linked to ${outsideGit.length === 1 ? "it" : "them"}; ` +
+            "check test data, accounts, secrets and the environment before the code"
+        );
+    }
+    if (unexplained > 0) concerns.push(`${plural(unexplained, "new failure")} that couldn't be classified`);
     if (of("test_issue").length > 0) concerns.push(`${plural(of("test_issue").length, "broken test")}`);
 
     const infra = of("infrastructure").length;

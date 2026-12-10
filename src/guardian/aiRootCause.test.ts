@@ -4,6 +4,9 @@ import type { AiProvider } from "../ai/types";
 import type { DiffResult, Failure } from "../lib/types";
 import {
     AI_ATTRIBUTION_CAP,
+    groundedOverview,
+    isDefinedIn,
+    ungroundedNames,
     buildRootCausePrompt,
     explainRootCauses,
     failureRef,
@@ -136,7 +139,7 @@ describe("AI root cause in the release report", () => {
         const causes = parseRootCauseResponse(answer({ file: "src/ui/theme.ts", summary: "Only a color changed; unclear.", confidence: 30 }), before, changes.files.map((c) => c.path));
         const after = analyzeRelease(diff(failures), { changes, aiCauses: causes });
         assert.equal(after.failures[0].attribution, undefined);
-        assert.match(formatReleaseComment(after, undefined, { commit: "" }), /\*\*AI:\*\* Only a color changed; unclear\./);
+        assert.match(formatReleaseComment(after, undefined, { commit: "" }), /\*\*AI \(low confidence, 30%, a guess\):\*\* Only a color changed; unclear\./);
     });
 
     it("AI and heuristic agreeing corroborate each other", () => {
@@ -214,5 +217,31 @@ describe("AI overview", () => {
         const causes = parseRootCauseResponse(answer({ file: "src/lib/money.ts", summary: "s", confidence: 80 }), report, ["src/lib/money.ts"]);
         assert.equal(Object.values(causes)[0].path, "src/lib/money.ts");
         assert.equal(parseOverview(answer({ file: null, summary: "s", confidence: 1 })), undefined);
+    });
+});
+
+describe("AI grounding check", () => {
+    const seen = "+  const r = await refuseRoleChange(db, roleId);\n+  page.getByRole('row');\nexport const roundCents = (n) => n;\nfunction applyDiscount(x) {}";
+
+    it("flags plain calls with no definition and invented names, not library methods or error text", () => {
+        assert.deepEqual(ungroundedNames("refuseRoleChange dropped the guard", seen, ""), ["refuseRoleChange"]);
+        assert.deepEqual(ungroundedNames("madeUpHelper now throws", seen, ""), ["madeUpHelper"]);
+        assert.deepEqual(ungroundedNames("getByRole finds no row; roundCents and applyDiscount are fine", seen, ""), []);
+        assert.deepEqual(ungroundedNames("toBeHidden timed out", seen, "expect(locator).toBeHidden() failed"), []);
+        assert.deepEqual(ungroundedNames("The total is wrong.", seen, ""), [], "plain prose has no code names");
+        assert.deepEqual(ungroundedNames("The TypeScript types and the GitHub webhook on an iPhone changed.", seen, ""), [], "product words are not invented code");
+        assert.deepEqual(ungroundedNames("`MadeUp` and FakeHelper() changed", seen, ""), ["MadeUp", "FakeHelper"], "unless written as code");
+    });
+
+    it("recognises definitions in diffs, declarations and methods", () => {
+        assert.ok(isDefinedIn("roundCents", seen));
+        assert.ok(isDefinedIn("applyDiscount", seen));
+        assert.ok(isDefinedIn("save", "+  async save(input: Input): Promise<void> {"));
+        assert.ok(!isDefinedIn("refuseRoleChange", seen));
+    });
+
+    it("drops an overview that admits it is guessing", () => {
+        assert.equal(groundedOverview("The helper is not in the diff, so this is unverified.", {}, seen, ""), undefined);
+        assert.equal(groundedOverview("roundCents floors totals.", {}, seen, ""), "roundCents floors totals.");
     });
 });
