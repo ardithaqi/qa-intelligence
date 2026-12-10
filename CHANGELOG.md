@@ -2,7 +2,7 @@
 
 All notable changes to `qa-intelligence` are documented here.
 
-## Unreleased
+## 2.0.7
 
 ### Fixed
 
