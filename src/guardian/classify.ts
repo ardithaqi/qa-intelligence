@@ -1,6 +1,7 @@
 import { INFRASTRUCTURE_PATTERN, TEST_ISSUE_PATTERN, stripAnsi } from "../lib/failureSignals";
 import type { Failure, FlakyWatchlistEntry } from "../lib/types";
-import type { Attribution, Classification, FailureLifecycle } from "./types";
+import { isGrounded } from "./attribution";
+import type { AiCause, Attribution, Classification, FailureLifecycle, TestCode } from "./types";
 
 export interface ClassifyInput {
     failure: Failure;
@@ -8,6 +9,10 @@ export interface ClassifyInput {
     attribution?: Attribution;
     /** Pass/fail flip stats for this test file from the history cache, if any. */
     history?: FlakyWatchlistEntry;
+    /** The failing spec and its helpers, and which of them this PR changed. Unknown when omitted. */
+    testCode?: TestCode;
+    /** What the AI root-cause step read the failure as (only after its grounding check). */
+    aiKind?: AiCause["kind"];
 }
 
 const DETERMINISTIC_TYPES = new Set(["assertion_mismatch", "selector_not_found", "navigation_failure"]);
@@ -28,10 +33,18 @@ function browserSuffix(f: Failure): string {
  * as one input (failure_type, confidence) - never as the verdict itself.
  */
 export function classifyFailure(input: ClassifyInput): Classification {
-    const { failure, lifecycle, attribution, history } = input;
+    const { failure, lifecycle, attribution, history, testCode, aiKind } = input;
     const message = stripAnsi(failure.errorMessage ?? "");
     const attempts = (failure.retry ?? 0) + 1;
-    const sourceAttribution = attribution?.kind !== "test_file" ? attribution : undefined;
+    // Only grounded links (path in the error, or the AI reading the diff) count as a source change.
+    const sourceAttribution = isGrounded(attribution) ? attribution : undefined;
+    // Hard evidence: the changed path is in the error output. An AI link alone is a reading of
+    // the diff, which can be wrong with full confidence, so it never makes a failure blockable.
+    const hardEvidence = attribution?.kind === "error_output" ? attribution : undefined;
+    const aiOnly = attribution?.kind === "ai" ? attribution : undefined;
+    const nameHint = attribution?.kind === "naming" ? attribution : undefined;
+    const testFileChanged = attribution?.kind === "test_file";
+    const helpersChanged = (testCode?.changed ?? []).filter((p) => p !== testCode?.files[0]);
 
     // 1. Passed on retry in this very run - the strongest flakiness evidence there is.
     if (failure.is_flaky_suspected) {
@@ -71,7 +84,7 @@ export function classifyFailure(input: ClassifyInput): Classification {
     }
     if (
         lifecycle === "new" &&
-        attribution &&
+        (testFileChanged || helpersChanged.length > 0) &&
         !sourceAttribution &&
         failure.failure_type === "selector_not_found"
     ) {
@@ -79,7 +92,9 @@ export function classifyFailure(input: ClassifyInput): Classification {
             category: "test_issue",
             confidence: 55,
             reasons: [
-                "The failing test file was edited in this PR and its locator no longer resolves.",
+                testFileChanged
+                    ? "The failing test file was edited in this PR and its locator no longer resolves."
+                    : `Test helpers it imports were edited in this PR (${helpersChanged.join(", ")}) and its locator no longer resolves.`,
                 "No related application change was found.",
             ],
         };
@@ -119,18 +134,40 @@ export function classifyFailure(input: ClassifyInput): Classification {
         return { category: "test_issue", confidence: 60, reasons };
     }
 
+    // Nothing in the PR is grounded to it and its test code didn't change (or the AI reads it as
+    // test data / environment): a secret, account or seeded record may have changed outside git.
+    // Reported as unexplained, never as a regression, so it can't block on its own.
+    const testCodeUnchanged = testCode !== undefined && testCode.changed.length === 0;
+    const aiSaysEnvironment = aiKind === "environment" && !testFileChanged && helpersChanged.length === 0;
+    if (!hardEvidence && !testFileChanged && !history && (testCodeUnchanged || aiSaysEnvironment)) {
+        reasons.push(aiOnly ? "Nothing in the error output links it to changed code." : "No changed code is linked to it.");
+        if (testCodeUnchanged) {
+            const helpers = testCode!.files.length - 1;
+            reasons.push(
+                `The test${helpers > 0 ? ` and the ${helpers} helper file${helpers === 1 ? "" : "s"} it imports` : ""} did not change in this PR, ` +
+                "so something outside git (test accounts, secrets, seeded data, the environment) may have changed. Check that first."
+            );
+        }
+        if (aiSaysEnvironment) reasons.push("AI reads it as test data or environment, not a code change.");
+        if (aiOnly) reasons.push(aiGuessReason(aiOnly));
+        if (nameHint) reasons.push(nameHintReason(nameHint));
+        return { category: "unknown", confidence: 45, reasons, possibleEnvironment: true };
+    }
+
     if (DETERMINISTIC_TYPES.has(failure.failure_type)) {
         confidence = 65;
     } else if (failure.failure_type === "timeout") {
-        if (!sourceAttribution || history) {
+        if (!hardEvidence || history) {
             reasons.push("Timed out with no other evidence. Could be slowness, the environment or a regression.");
             if (history) reasons.push(historyReason(history));
+            if (aiOnly) reasons.push(aiGuessReason(aiOnly));
             return { category: history ? "flaky" : "unknown", confidence: history ? 60 : 40, reasons };
         }
         confidence = 50;
     } else {
-        if (!sourceAttribution) {
+        if (!hardEvidence) {
             reasons.push("Error type could not be determined.");
+            if (aiOnly) reasons.push(aiGuessReason(aiOnly));
             return { category: "unknown", confidence: 35, reasons };
         }
         confidence = 45;
@@ -140,6 +177,9 @@ export function classifyFailure(input: ClassifyInput): Classification {
     if (sourceAttribution) {
         reasons.push(`Likely related change: ${sourceAttribution.path} (${sourceAttribution.evidence})`);
         confidence += sourceAttribution.confidence >= 50 ? 15 : 10;
+    } else if (nameHint) {
+        // A shared word in two paths is where to look, not evidence: no confidence.
+        reasons.push(nameHintReason(nameHint));
     }
     if (failure.source === "ai" && failure.confidence >= 80) {
         reasons.push(`AI analysis agrees (${failure.failure_type}, ${failure.confidence}% confidence).`);
@@ -150,7 +190,20 @@ export function classifyFailure(input: ClassifyInput): Classification {
         confidence -= 15;
     }
 
+    // An AI-only link may point at a file, but never lifts a regression to blocking confidence.
+    if (!hardEvidence && aiOnly) confidence = Math.min(confidence, AI_ONLY_REGRESSION_CAP);
     return { category: "regression", confidence: clamp(confidence), reasons };
+}
+
+/** Below decision.ts BLOCK_CONFIDENCE (70): an AI reading alone is never enough to block. */
+export const AI_ONLY_REGRESSION_CAP = 65;
+
+function aiGuessReason(ai: Attribution): string {
+    return `AI guess, not evidence: ${ai.path} (${ai.evidence.replace(/^AI read the diff( and agrees)?: /, "")})`;
+}
+
+function nameHintReason(hint: Attribution): string {
+    return `Possibly related by file name only, not evidence: ${hint.path}.`;
 }
 
 function firstLine(message: string): string {

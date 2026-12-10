@@ -19,6 +19,7 @@ import type {
     GuardianConfig,
     ReleaseReport,
     RunSummary,
+    TestCode,
 } from "./types";
 
 export interface AnalyzeReleaseOptions {
@@ -37,6 +38,11 @@ export interface AnalyzeReleaseOptions {
     aiOverview?: string;
     /** Branch the PR merges into, for the wording ("still failing from dev"). */
     baseBranch?: string;
+    /**
+     * Each failing spec's own code (spec + imported helpers) and what this PR changed in it,
+     * keyed by failure.file (from collectTestCode). Omit when the specs can't be read.
+     */
+    testCode?: Record<string, TestCode>;
 }
 
 /**
@@ -50,7 +56,7 @@ function mergeAttribution(
     cause: AiCause | undefined,
     changes: ChangedFile[]
 ): Attribution | undefined {
-    if (!cause?.path || cause.confidence < AI_MIN_CONFIDENCE) return heuristic;
+    if (!cause?.path || cause.ungrounded || cause.confidence < AI_MIN_CONFIDENCE) return heuristic;
     const change = changes.find((c) => c.path === cause.path);
     const aiConfidence = Math.min(AI_ATTRIBUTION_CAP, cause.confidence);
     const agrees = heuristic?.path === cause.path;
@@ -96,6 +102,8 @@ export function analyzeRelease(diff: DiffResult, options: AnalyzeReleaseOptions 
             lifecycle,
             attribution,
             history: intermittent.get(normalizeTestPath(failure.file)),
+            testCode: options.testCode?.[failure.file],
+            aiKind: aiCause && !aiCause.ungrounded ? aiCause.kind : undefined,
         });
         return {
             failure,

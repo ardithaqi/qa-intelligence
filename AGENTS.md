@@ -32,7 +32,7 @@ Core capabilities (from v1):
 | AI analysis | `src/ai/failureAnalyzer.ts`, `src/ai/getProvider.ts`, `src/ai/providers/` |
 | AI cost tracking | `src/ai/estimateCost.ts` (per-call USD estimate), `src/ai/aiSummary.ts` (run rollup), `src/playwright/reporter.ts` (prints rollup via `qa-intelligence/playwright/reporter`) - wired together in `src/playwright/globalTeardown.ts`'s `runAiTeardown` |
 | Diff engine | `src/lib/computeDiff.ts`, `src/lib/failureIdentity.ts`, `src/lib/failureSignals.ts` (error → failure_type without AI, error signatures) |
-| Release guardian | `src/guardian/` - `analyzeRelease.ts` (orchestrator), `classify.ts`, `attribution.ts` (changed-file + area detection), `group.ts`, `risk.ts` (`RISK_WEIGHTS`), `decision.ts`, `gitContext.ts`, `runSummary.ts`, `config.ts`, `format.ts`, `types.ts` |
+| Release guardian | `src/guardian/` - `analyzeRelease.ts` (orchestrator), `classify.ts`, `attribution.ts` (changed-file + area detection; `isGrounded` decides what may be a likely cause), `testSources.ts` (failing spec + imported helpers, for "possibly environment" and the AI prompt), `aiRootCause.ts` (AI step and its grounding check), `group.ts`, `risk.ts` (`RISK_WEIGHTS`), `decision.ts`, `gitContext.ts`, `runSummary.ts`, `config.ts`, `format.ts`, `types.ts` |
 | PR comment formatting | `src/lib/format.ts` |
 | Programmatic API | `src/index.ts` - `computeDiff`, `formatDiffComment`, history helpers |
 | CLI tools | `src/cli/` (`init`, `diff`, `history`, `postComment`, `guardian`) |

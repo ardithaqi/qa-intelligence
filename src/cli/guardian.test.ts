@@ -86,7 +86,8 @@ describe("ai-release-guardian analyze (CLI)", () => {
                 file: "tests/checkout.spec.ts",
                 line: 9,
                 retry: 1,
-                errorMessage: "expect(received).toBe(expected)\nExpected: 30\nReceived: 20",
+                // The app's stack frame names the changed file: grounded, not a name match.
+                errorMessage: "expect(received).toBe(expected)\nExpected: 30\nReceived: 20\n    at total (src/checkout/cart.ts:12:5)",
             });
             fs.writeFileSync(
                 path.join(root, "artifacts", "run-summary.json"),

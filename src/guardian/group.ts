@@ -1,4 +1,5 @@
 import { errorSignature } from "../lib/failureSignals";
+import { isGrounded } from "./attribution";
 import type { ClassifiedFailure, FailureCategory, FailureGroup } from "./types";
 
 const CATEGORY_PRIORITY: FailureCategory[] = ["regression", "test_issue", "unknown", "infrastructure", "flaky"];
@@ -7,8 +8,10 @@ function groupKey(item: ClassifiedFailure): { key: string; kind: FailureGroup["r
     const { category } = item.classification;
     const attr = item.attribution;
 
-    // Product-facing failures that point at the same changed source file share a cause.
-    if (attr && attr.kind !== "test_file" && (category === "regression" || category === "unknown")) {
+    // Product-facing failures grounded to the same changed source file share a cause.
+    // A file-name match alone is not a cause, so it never forms a "changed file" group.
+    // A "possibly environment" failure keeps its AI guess as a note, never as the group's cause.
+    if (isGrounded(attr) && !item.classification.possibleEnvironment && (category === "regression" || category === "unknown")) {
         return { key: `file:${attr.path}`, kind: "changed_file", rootCause: attr.path };
     }
 

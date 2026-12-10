@@ -120,3 +120,103 @@ export function branchName(ref: string | undefined): string | undefined {
     if (/^[0-9a-f]{7,40}$/i.test(name) || /^HEAD([~^].*)?$/.test(name)) return undefined;
     return name;
 }
+
+export const MAX_DEFINITIONS = 10;
+export const MAX_DEFINITION_CHARS = 2500;
+export const MAX_TOTAL_DEFINITION_CHARS = 12000;
+const MAX_DEFINITION_LINES = 80;
+
+/** camelCase or snake_case names: project code, not `if (` or `require(`. */
+const looksLikeCode = (id: string) => id.length >= 6 && /[a-z][A-Z]|[a-z]_[a-z]/.test(id);
+
+/**
+ * Functions the diff calls as plain functions (not obj.method()) but doesn't define:
+ * code moved into a helper shows up in the diff only as its call. Added lines first.
+ */
+export function calledButUndefined(patches: Record<string, string>): string[] {
+    const all = Object.values(patches).join("\n");
+    const lines = all.split("\n");
+    const ordered = [...lines.filter((l) => l.startsWith("+")), ...lines.filter((l) => !l.startsWith("+"))];
+    const names: string[] = [];
+    for (const line of ordered) {
+        for (const m of line.matchAll(/(?:^|[^.\w$])([A-Za-z_$][\w$]*)\s*\(/g)) {
+            const id = m[1];
+            if (!looksLikeCode(id) || names.includes(id)) continue;
+            const defined = new RegExp(`\\bfunction\\s*\\*?\\s*${id.replace(/\$/g, "\\$")}\\b|\\b(?:const|let|var)\\s+${id.replace(/\$/g, "\\$")}\\s*[=:]`).test(all);
+            if (!defined) names.push(id);
+        }
+    }
+    return names.slice(0, MAX_DEFINITIONS);
+}
+
+/**
+ * The definition starting at 1-based `line`: up to the line that closes its first
+ * brace (or ends a one-line arrow with `;`), capped. Comment lines just above are kept.
+ */
+export function extractDefinition(source: string, line: number): string {
+    const lines = source.split("\n");
+    let start = line - 1;
+    while (start > 0 && /^\s*(\*|\/\*\*|\/\/|\*\/)/.test(lines[start - 1]) && line - 1 - start < 15) start--;
+    const out: string[] = [];
+    // Signature first: braces inside (...) or <...> are types, not the body.
+    let parens = 0;
+    let angles = 0;
+    let depth = 0;
+    let opened = false;
+    for (let i = start; i < lines.length && out.length < MAX_DEFINITION_LINES; i++) {
+        const text = lines[i];
+        out.push(text);
+        if (i < line - 1) continue;
+        for (let c = 0; c < text.length; c++) {
+            const ch = text[c];
+            if (opened) {
+                if (ch === "{") depth++;
+                else if (ch === "}") depth--;
+                if (depth === 0) break;
+            } else if (ch === "(") parens++;
+            else if (ch === ")") parens--;
+            else if (ch === "<") angles++;
+            else if (ch === ">" && text[c - 1] !== "=") angles = Math.max(0, angles - 1);
+            else if (ch === "{" && parens === 0 && angles === 0) { opened = true; depth = 1; }
+        }
+        if ((opened && depth <= 0) || (!opened && parens === 0 && /;\s*$/.test(text))) break;
+    }
+    const body = out.join("\n");
+    return body.length > MAX_DEFINITION_CHARS ? `${body.slice(0, MAX_DEFINITION_CHARS)}\n… (truncated)` : body;
+}
+
+/**
+ * Current code at `head` of each named function, keyed "name (path)". Finds the
+ * definition with one `git grep` per name. Never throws; misses are left out.
+ */
+export function collectDefinitions(
+    names: string[],
+    head = "HEAD",
+    cwd = process.cwd()
+): Record<string, string> {
+    const out: Record<string, string> = {};
+    let total = 0;
+    for (const name of names) {
+        if (total >= MAX_TOTAL_DEFINITION_CHARS) break;
+        const n = name.replace(/\$/g, "\\$");
+        const pattern = `function\\*?[[:space:]]+${n}[[:space:]]*[(<]|(const|let|var)[[:space:]]+${n}[[:space:]]*[=:]`;
+        try {
+            const hits = git(
+                ["grep", "-n", "-E", "--full-name", pattern, head, "--",
+                    ":(top,glob)**/*.ts", ":(top,glob)**/*.tsx", ":(top,glob)**/*.js", ":(top,glob)**/*.mjs", ":(top,glob)**/*.cjs"],
+                cwd
+            )
+                .split("\n")
+                .filter(Boolean)
+                .map((l) => l.slice(head.length + 1).match(/^(.+?):(\d+):/))
+                .filter((m): m is RegExpMatchArray => m !== null)
+                .filter((m) => !/(^|\/)node_modules\//.test(m[1]));
+            const hit = hits.find((m) => !/\.(spec|test)\.[cm]?[jt]sx?$/.test(m[1])) ?? hits[0];
+            if (!hit) continue;
+            const body = extractDefinition(git(["show", `${head}:${hit[1]}`], cwd), Number(hit[2]));
+            out[`${name} (${hit[1]})`] = body;
+            total += body.length;
+        } catch { }
+    }
+    return out;
+}

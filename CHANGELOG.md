@@ -2,6 +2,31 @@
 
 All notable changes to `qa-intelligence` are documented here.
 
+## Unreleased
+
+### Fixed
+
+Release Guardian gave confident, wrong root causes (lindiai-app release PR #8233: BLOCK with a
+"likely cause" at 60% for a file that only shared the words "block" and "setting" with the test, and
+an AI claim about a guard it never saw, for a failure that was really test data):
+
+- **Name matches are hints, not causes:** shared words between a test and a changed path are
+  capped at 45%, labelled "name match only", and never shown as the likely cause, used to group
+  failures or to raise a regression's confidence. Only the path in the error output and a grounded
+  AI answer count
+- **Possibly environment:** a new failure that no changed code is grounded to, whose spec and
+  imported helpers did not change in the PR, is reported as unexplained with a note to check test
+  data, accounts, secrets and the environment first. It needs review but never blocks by itself
+- **AI sees more and is checked:** the AI step now also gets the failing test and its helpers, and
+  the current code of every function the diff calls but doesn't define. It can answer "test data or
+  environment". A claim naming a function whose code it wasn't shown is dropped (with the overview),
+  and answers below 50% confidence are labelled a guess
+- **An AI reading alone never blocks:** an AI link with nothing in the error output to back it is a
+  guess. It can't turn unchanged test code, a timeout or an unknown error into a regression, and it
+  can't lift a regression above 65% (blocking needs 70%). A real gpt-4o-mini run on the same release
+  blamed a one-line help-text change at 85% and blocked it again
+- A changed test helper with a dead locator is now a broken test, like a changed spec
+
 ## 2.0.6
 
 ### Fixed

@@ -26,7 +26,8 @@ const f = (file: string, over: Partial<Failure> = {}): Failure => ({
     confidence: 60,
     retry: 1,
     title: "cart total includes shipping",
-    errorMessage: 'Error: expect(locator).toHaveText(expected) failed\nExpected: "30"\nReceived: "20"\nCall log:\n  - waiting',
+    // The app's stack frame names the changed file, so the link is grounded (not a name match).
+    errorMessage: 'Error: expect(locator).toHaveText(expected) failed\nExpected: "30"\nReceived: "20"\n    at total (src/checkout/cartTotal.ts:3:1)\nCall log:\n  - waiting',
     source: "heuristic",
     ...over,
 });
@@ -139,7 +140,7 @@ describe("analyze_local", () => {
         fs.writeFileSync(path.join(root, "src", "checkout", "cartTotal.ts"), "export const total = 20;\n");
         writeMeta(path.join(pw, "artifacts"), "checkout.spec.ts", {
             file: "tests/checkout.spec.ts", line: 5, retry: 1, title: "cart total includes shipping",
-            errorMessage: 'expect(locator).toHaveText(expected)\nExpected: "30"\nReceived: "20"',
+            errorMessage: 'expect(locator).toHaveText(expected)\nExpected: "30"\nReceived: "20"\n    at total (src/checkout/cartTotal.ts:1:1)',
         });
         fs.mkdirSync(path.join(pw, "baseline-artifacts"), { recursive: true });
 
@@ -264,7 +265,7 @@ describe("explain_problem, flaky_tests, failure_history", () => {
         assert.match(out, /^G1 Regression \(1 test\)/);
         assert.match(out, /- tests\/checkout\.spec\.ts:5 "cart total includes shipping"/);
         assert.match(out, /Likely cause: src\/checkout\/cartTotal\.ts \(\d+%, commit abc1234 "round totals"\)/);
-        assert.match(out, /Error:\nError: expect\(locator\)\.toHaveText\(expected\) failed\nExpected: "30"\nReceived: "20"$/);
+        assert.match(out, /Error:\nError: expect\(locator\)\.toHaveText\(expected\) failed\nExpected: "30"\nReceived: "20"\n    at total \(src\/checkout\/cartTotal\.ts:3:1\)$/);
         assert.equal(explainProblem(s, "playwright/tests/checkout.spec.ts:5"), out);
         assert.match(explainProblem(s, "G9"), /No problem "G9" in the PR #7 @ 1111111 report\. Problems: G1, G2\./);
     });

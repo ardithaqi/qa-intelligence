@@ -1,6 +1,7 @@
 import { INFRASTRUCTURE_PATTERN, stripAnsi } from "../lib/failureSignals";
 import type { DiffResult, Failure } from "../lib/types";
-import type { FailureCategory, FailureGroup, ReleaseReport } from "./types";
+import { AI_MIN_CONFIDENCE } from "./aiRootCause";
+import type { AiCause, Attribution, FailureCategory, FailureGroup, ReleaseReport } from "./types";
 
 export const GUARDIAN_COMMENT_HEADER = "## AI Release Guardian";
 
@@ -133,6 +134,21 @@ function causeOf(group: FailureGroup): string | undefined {
     return group.rootCauseKind === "changed_file" ? group.rootCause : undefined;
 }
 
+/** A file-name match: shown as a place to look, never as a likely cause. */
+export function nameHintOf(group: FailureGroup): Attribution | undefined {
+    // Only where a cause is being looked for: not on flaky or infrastructure noise.
+    if (group.rootCauseKind === "changed_file" || group.category === "flaky" || group.category === "infrastructure") return undefined;
+    return group.failures.find((f) => f.attribution?.kind === "naming")?.attribution;
+}
+
+/** How much the AI line can be trusted, in its label. */
+export function aiLabel(cause: AiCause): string {
+    if (cause.ungrounded) return "AI (dropped)";
+    if (cause.kind === "environment") return "AI (test data or environment)";
+    if (cause.confidence < AI_MIN_CONFIDENCE) return `AI (low confidence, ${cause.confidence}%, a guess)`;
+    return "AI";
+}
+
 function problemSummary(group: FailureGroup): string {
     const { label } = CATEGORY[group.category];
     const first = group.failures[0].failure;
@@ -168,12 +184,15 @@ function problemDetails(group: FailureGroup, options: CommentOptions): string {
         // AI evidence is shown in full on the AI line below; don't repeat it here.
         if (attr && !attr.evidence.startsWith("AI read the diff")) lines.push(`<sub>${md(attr.evidence)}</sub>`);
     }
+    const hint = nameHintOf(group);
+    if (hint) lines.push("", `<sub>Name match only, not evidence: ${fileLink(options, hint.path)} shares words with the test.</sub>`);
 
     // AI: the PR-level root cause (saw the diff) beats the per-failure note (saw only the page).
     const aiCause = group.failures.find((f) => f.aiCause)?.aiCause;
     const aiNote = group.failures.find((f) => f.failure.aiNote)?.failure.aiNote;
     if (aiCause) {
-        lines.push("", `**AI:** ${md(aiCause.summary)}${aiCause.path ? "" : " (couldn't tie it to a changed file)"}`);
+        const untied = aiCause.path || aiCause.ungrounded || aiCause.kind === "environment" ? "" : " (couldn't tie it to a changed file)";
+        lines.push("", `**${aiLabel(aiCause)}:** ${md(aiCause.summary)}${untied}`);
         if (aiCause.fix) lines.push(`**Fix:** ${md(aiCause.fix)}`);
     } else if (aiNote) {
         lines.push("", `**AI:** ${md(aiNote)}`);

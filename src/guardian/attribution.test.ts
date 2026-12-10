@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Failure } from "../lib/types";
-import { attributeFailure, detectArea, tokenize } from "./attribution";
+import { attributeFailure, detectArea, NAMING_CONFIDENCE_CAP, tokenize } from "./attribution";
 import { DEFAULT_CONFIG } from "./config";
 
 const failure = (over: Partial<Failure> = {}): Failure => ({
@@ -46,6 +46,17 @@ describe("attributeFailure", () => {
         assert.equal(a?.kind, "naming");
         assert.equal(a?.commit, "82fa7d0aaaa");
         assert.equal(a?.confidence, 45, "one shared word (+35) and same area (+10)");
+    });
+
+    it("caps a name match at NAMING_CONFIDENCE_CAP but still picks the strongest one", () => {
+        const a = attributeFailure(
+            failure({ title: "session token refresh keeps the session" }),
+            [{ path: "src/auth/guard.ts" }, { path: "src/auth/session-token.ts" }],
+            DEFAULT_CONFIG
+        );
+        assert.equal(a?.path, "src/auth/session-token.ts", "two shared words beat area alone");
+        assert.equal(a?.confidence, NAMING_CONFIDENCE_CAP);
+        assert.match(a!.evidence, /^Name match only/);
     });
 
     it("links by shared area alone (login test → auth file)", () => {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { DiffResult, Failure } from "../lib/types";
+import { failureRef } from "./aiRootCause";
 import { analyzeRelease } from "./analyzeRelease";
 import { decideRelease } from "./decision";
 import { formatReleaseComment, GUARDIAN_COMMENT_HEADER, shortReason, verdictAlert } from "./format";
@@ -128,7 +129,7 @@ describe("decideRelease", () => {
 
 describe("groupFailures", () => {
     it("groups failures implicating the same changed file across suites", () => {
-        const attribution = { path: "src/auth/session.ts", kind: "naming" as const, confidence: 45, evidence: "e", commit: "82fa7d01" };
+        const attribution = { path: "src/auth/session.ts", kind: "ai" as const, confidence: 45, evidence: "e", commit: "82fa7d01" };
         const groups = groupFailures([
             classified("regression", { attribution, area: "Authentication" }),
             classified("regression", { attribution, area: "Profile" }),
@@ -140,6 +141,10 @@ describe("groupFailures", () => {
         assert.equal(groups[0].commit, "82fa7d01");
         assert.equal(groups[0].confidence, 60, "45 + corroboration from 3 suites");
         assert.deepEqual(groups[0].areas, ["Authentication", "Profile", "Checkout"]);
+
+        // A file-name match is not a cause: it never forms a changed-file group.
+        const named = groupFailures([classified("regression", { attribution: { ...attribution, kind: "naming" } })]);
+        assert.notEqual(named[0].rootCauseKind, "changed_file");
     });
 
     it("groups the same error across tests, but not different values", () => {
@@ -167,12 +172,17 @@ describe("groupFailures", () => {
 describe("analyzeRelease", () => {
     it("session regression across three critical flows → BLOCK with attribution", () => {
         const sessionError = "expect(page).toHaveURL(expected)\nExpected: /dashboard\nReceived: /login";
+        const sessionFailures = [
+            f("tests/login.spec.ts", { title: "stays signed in after reload", errorMessage: sessionError }),
+            f("tests/profile.spec.ts", { title: "session persists on profile", errorMessage: sessionError, url: "https://app.test/profile" }),
+            f("tests/checkout.spec.ts", { title: "checkout keeps session", errorMessage: sessionError }),
+        ];
+        // The AI read the diff and tied all three to session.ts: grounded, unlike a name match.
+        const cause = { path: "src/auth/session.ts", kind: "code" as const, summary: "The token is no longer persisted, so a reload signs out.", confidence: 80 };
         const report = analyzeRelease(
             diff({
                 newFailures: [
-                    f("tests/login.spec.ts", { title: "stays signed in after reload", errorMessage: sessionError }),
-                    f("tests/profile.spec.ts", { title: "session persists on profile", errorMessage: sessionError, url: "https://app.test/profile" }),
-                    f("tests/checkout.spec.ts", { title: "checkout keeps session", errorMessage: sessionError }),
+                    ...sessionFailures,
                     flakyNoise,
                     infraNoise,
                 ],
@@ -188,6 +198,7 @@ describe("analyzeRelease", () => {
                 },
                 runSummary: { total: 248, passed: 240, failed: 6, flaky: 1, skipped: 1 },
                 baseBranch: "main",
+                aiCauses: Object.fromEntries(sessionFailures.map((x) => [failureRef(x), cause])),
             }
         );
 

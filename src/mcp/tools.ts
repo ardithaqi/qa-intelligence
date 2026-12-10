@@ -3,8 +3,9 @@ import os from "os";
 import path from "path";
 import { analyzeRelease } from "../guardian/analyzeRelease";
 import { loadGuardianConfig } from "../guardian/config";
-import { shortReason } from "../guardian/format";
+import { aiLabel, nameHintOf, shortReason } from "../guardian/format";
 import { branchName, collectChangesWithWorktree } from "../guardian/gitContext";
+import { collectTestCode, readFromDisk } from "../guardian/testSources";
 import { readRunSummary } from "../guardian/runSummary";
 import type { ClassifiedFailure, FailureGroup, ReleaseReport } from "../guardian/types";
 import { computeDiff } from "../lib/computeDiff";
@@ -112,10 +113,12 @@ export function formatProblemText(cwd: string, g: FailureGroup): string {
         const commit = g.commit ? `, commit ${g.commit.slice(0, 7)}${attr?.commitSubject ? ` "${attr.commitSubject}"` : ""}` : "";
         lines.push("", `Likely cause: ${g.rootCause} (${g.confidence}%${commit})`);
     }
+    const hint = nameHintOf(g);
+    if (hint) lines.push("", `Name match only, not evidence: ${hint.path}`);
     const ai = g.failures.find((f) => f.aiCause)?.aiCause;
     const note = g.failures.find((f) => f.failure.aiNote)?.failure.aiNote;
     if (ai) {
-        lines.push(`AI: ${ai.summary}`);
+        lines.push(`${aiLabel(ai)}: ${ai.summary}`);
         if (ai.fix) lines.push(`Fix: ${ai.fix}`);
     } else if (note) {
         lines.push(`AI: ${note}`);
@@ -301,8 +304,10 @@ export async function analyzeLocal(session: GuardianSession, base?: string): Pro
     if (partial) diff.fixedFailures = [];
 
     const historyFile = path.join(pwDir, ".cache", "failure-history.json");
+    const changes = collectChangesWithWorktree(baseRef, cwd);
     const report = analyzeRelease(diff, {
-        changes: collectChangesWithWorktree(baseRef, cwd),
+        changes,
+        testCode: changes.warning ? undefined : collectTestCode(diff.newFailures ?? [], changes.files, readFromDisk(pwDir)),
         runSummary: readRunSummary(current),
         history: fs.existsSync(historyFile) ? loadHistory(historyFile) : undefined,
         config: loadGuardianConfig(path.join(pwDir, "release-guardian.config.json")).config,
